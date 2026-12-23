@@ -106,7 +106,7 @@ class Files(Base):
         self.photo("папка/a.jpg")
         before = [hashlib.md5(p.read_bytes()).hexdigest() for p in (a, b)]
         self.run_cli()
-        self.assertEqual({str(p.relative_to(self.out)) for p in self.out.rglob("*.webp")}, {"a.webp", "a-2.webp", "папка/a.webp"})
+        self.assertEqual({p.relative_to(self.out).as_posix() for p in self.out.rglob("*.webp")}, {"a.webp", "a-2.webp", "папка/a.webp"})
         self.assertEqual([hashlib.md5(p.read_bytes()).hexdigest() for p in (a, b)], before)
 
     def test_bad_file_does_not_stop_others(self):
@@ -116,6 +116,15 @@ class Files(Base):
         self.assertEqual(code, 1)
         self.assertIn("повреждён", text)
         self.assertEqual([p.name for p in self.out.iterdir()], ["a.webp"])
+
+    def test_several_processes_give_the_same_files(self):
+        for n in range(4):
+            self.photo(f"{n}.jpg", (300, 200), f"#{n}{n}6699")
+        self.run_cli("--size", "100x")
+        alone = {p.name: p.read_bytes() for p in self.out.iterdir()}
+        code, text = self.run_cli("--size", "100x", "--force", "--jobs", "2")
+        self.assertEqual((code, len(alone)), (0, 4), text)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.iterdir()}, alone)
 
     def test_skip_and_rename(self):
         for n in range(11):

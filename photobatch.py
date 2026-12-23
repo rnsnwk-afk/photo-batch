@@ -143,6 +143,16 @@ def process(source: Path, target: Path, o: Options) -> dict:
     return result
 
 
+def run(jobs: list[tuple[Path, Path]], o: Options, workers: int):
+    """Результаты по мере готовности. Одну фотографию быстрее сделать без отдельных процессов."""
+    if workers <= 1 or len(jobs) < 2:
+        yield from (process(source, target, o) for source, target in jobs)
+        return
+    with ProcessPoolExecutor(workers) as pool:
+        for job in as_completed([pool.submit(process, source, target, o) for source, target in jobs]):
+            yield job.result()
+
+
 def plan(source: Path, output: Path, extension: str, rename: str | None) -> list[tuple[Path, Path]]:
     files = sorted((p for p in source.rglob("*") if p.is_file() and p.suffix.lower() in INPUT and output not in p.parents and not any(x.startswith(".") for x in p.relative_to(source).parts)), key=lambda p: str(p).lower())
     jobs, taken = [], set()
@@ -228,17 +238,15 @@ def main(argv: list[str] | None = None) -> int:
     if len(todo) < len(jobs):
         print(f"Уже готовы, пропущено: {len(jobs) - len(todo)}. Сделать заново: --force")
     failed, before, after = 0, 0, 0
-    with ProcessPoolExecutor(max(1, a.jobs)) as pool:
-        for n, job in enumerate(as_completed([pool.submit(process, s, t, o) for s, t in todo]), 1):
-            r = job.result()
-            name = r["source"].relative_to(source)
-            if "error" in r:
-                failed += 1
-                print(f"[{n}/{len(todo)}] {name}: {r['error']}", file=sys.stderr)
-                continue
-            before, after = before + r["before"], after + r["after"]
-            remarks = (", тяжелее предела даже при низком качестве" if r["heavy"] else "") + (", взят первый кадр" if r["moving"] else "")
-            print(f"[{n}/{len(todo)}] {name} → {r['target'].name}  {r['size'][0]}×{r['size'][1]}, {weight(r['before'])} → {weight(r['after'])}{remarks}")
+    for n, r in enumerate(run(todo, o, a.jobs), 1):
+        name = r["source"].relative_to(source)
+        if "error" in r:
+            failed += 1
+            print(f"[{n}/{len(todo)}] {name}: {r['error']}", file=sys.stderr)
+            continue
+        before, after = before + r["before"], after + r["after"]
+        remarks = (", тяжелее предела даже при низком качестве" if r["heavy"] else "") + (", взят первый кадр" if r["moving"] else "")
+        print(f"[{n}/{len(todo)}] {name} → {r['target'].name}  {r['size'][0]}×{r['size'][1]}, {weight(r['before'])} → {weight(r['after'])}{remarks}")
     if todo:
         saved = f", легче на {100 - after * 100 // before}%" if before and after < before else ""
         print(f"\nГотово: {len(todo) - failed}, с ошибкой: {failed}. {weight(before)} → {weight(after)}{saved}\nПапка: {output}")
